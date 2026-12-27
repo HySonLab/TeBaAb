@@ -166,3 +166,9 @@ cython_debug/
 /checkpoints
 /logs
 /lightning_logs
+scripts/outputs/
+
+scripts/inter_outputs/
+
+hf_models/
+

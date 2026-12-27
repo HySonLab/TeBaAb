@@ -1,0 +1,55 @@
+#!/bin/bash
+#
+#SBATCH --job-name=optimize_antibody_redesign
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --ntasks-per-node=2
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=150G
+#SBATCH --partition=amperenodes
+#SBATCH --ntasks-per-socket=1
+#SBATCH --gres=gpu:2
+#SBATCH --time=12:00:00
+#SBATCH --array=0-2
+#SBATCH --output=./sbatch_log/mlm_train_%A_%a.out
+#SBATCH --error=./sbatch_log/mlm_train_%A_%a.err
+
+echo "Hello World from Array Task ID: $SLURM_ARRAY_TASK_ID"
+
+# --- NEW: Help PyTorch manage GPU memory fragmentation ---
+
+
+nvidia-smi
+
+module load Anaconda3
+conda activate tebaab
+
+# --- Copy data to Local NVMe ---
+LOCAL_DEST="/local/$USER/$SLURM_JOB_ID"
+mkdir -p $LOCAL_DEST
+
+echo "Copying datasets to local NVMe..."
+cp -r /home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/* $LOCAL_DEST/
+echo "Data transfer complete."
+# ------------------------------------
+
+cd scripts
+
+# Define your configurations in a bash array
+configs=("training_both_optimized" "training_swiss_optimized" "training_pdb_optimized")
+
+# Get the specific config for this array task
+current_config=${configs[$SLURM_ARRAY_TASK_ID]}
+
+echo "Running training with config: $current_config"
+
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+# Run the python script with the selected config
+python train_mlm.py --config-path "../configs" --config-name "$current_config"
+
+# --- NEW: Cleanup Local NVMe ---
+echo "Cleaning up local NVMe storage..."
+rm -rf $LOCAL_DEST
+echo "Cleanup complete."
+# ------------------------------------

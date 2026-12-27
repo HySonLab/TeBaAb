@@ -1,0 +1,132 @@
+seed: 0
+device: 'cuda'
+
+data:
+  ab_embedding_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/emb/train_antibody.pkl'
+  ag_embedding_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/emb/train_antigen.pkl'
+  ab_description_embedding_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/emb/train_description.pkl'
+  abset_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/train.csv'
+  batch_size: 32
+  train_size: 0.9
+  val_size: 0.1          # unused: val is whatever train_size leaves over
+  seed: 42               # unused: the split and seed_everything both use the top-level `seed`
+  num_workers: 15
+  # 'antigen' keeps every antigen entirely in train or entirely in val. A plain
+  # random split puts the same antigen - often the same antibody give or take a
+  # residue - on both sides, and val_loss drives EarlyStopping and which
+  # checkpoint is kept. Use 'random' only to reproduce the old numbers.
+  # Check the logged "antigen-grouped split: train=... val=..." line: if this
+  # dataset has few distinct antigens the val fraction will not land near 10%.
+  split_by: antigen
+
+trainer:
+  # Both of these are now passed to Trainer. They were previously set here but
+  # never forwarded, so every run was fp32 with an un-accumulated batch.
+  accumulate_grad_batches: 2
+  precision: "bf16-mixed"
+  gpus: 2
+  max_epochs: 300
+  model_output_dir: 'models'
+  save_top_k: 3
+  accelerator: 'cuda'
+  save_every_n_epochs: 5
+  strategy: 'ddp'
+  num_nodes: 1
+  early_stopping_patience: 50
+  early_stopping_min_delta: 0.0
+
+optimizer:
+  lr: 5e-4
+
+model:
+  # lr: 0.001
+  embed_dimen: 480       # unused by the MLM path
+  latent_dimen: 128
+  ab_dimen: 1024
+  ag_dimen: 960
+  des_dimen: 768
+
+  # Must hold the longest heavy+light PAIR plus 3 (<sos>, separator, <eos>) -
+  # not the longest heavy plus the longest light. The dataset now raises at
+  # construction if this is too small, and inference refuses to start. This
+  # value MUST be identical in the training and testing configs: it sets the
+  # shape of input_projection.weight. Keep it a multiple of
+  # upsampler.stride ** upsampler.num_deconv_layers (8) so the decoder does not
+  # round it up behind your back. Check the requirement with:
+  #   python -c "import pandas as pd; d=pd.read_csv('<csv>'); \
+  #     print((d.heavy_chain.str.len()+d.light_chain.str.len()).max()+3)"
+  max_ab_seq_len: 256
+
+  # Mask a whole chain per item, alternating heavy/light. This is what chain
+  # design at inference does. There is no default any more: the previous
+  # `cfg.model.get('mask_strategy', 'random')` silently trained every run on
+  # scattered ~15% masking, whose longest contiguous span is about 2 residues,
+  # while inference asked for a whole ~110-residue chain.
+  mask_strategy: both
+  mask_ratio: 0.15       # only read when mask_strategy: random
+
+  # Embeddings that condition the latent encoder. 'ab' is deliberately absent:
+  # it is IgBert's embedding of the COMPLETE antibody, so it contains the chain
+  # being designed and the model learns to read the answer out of it. Inference
+  # has no honest value to supply - computing it would need the chain you are
+  # designing - so the old code passed zeros and the model fell back to its
+  # germline prior. To use it legitimately, extract with
+  # `extract_embedding.py --mask_chain heavy|light`, set [ab, ag, des] here, and
+  # pass --antibody_pkl at inference.
+  latent_condition: [ag, des]
+  use_des_condition: true
+
+  reduction: 'mean'
+  use_pcgrad: 0
+  use_concat_condition: 1   # superseded by latent_condition; kept for the old CVAE
+  nll_weight: 1
+  mse_weight: 1          # unused by the MLM path
+  kl_weight: 1
+  beta_min: 0.0
+  beta_max: 1.0
+  Kp: 0.01
+  Ki: 0.0001
+  expected_kl: 20
+
+  encoder:             # unused by the MLM path (embeddings are precomputed)
+    pretrained_model_name_or_path: 'esmc'
+    access_token_read: ''
+    hidden_dim: 960
+  decoder:
+    name: 'Transformer'
+    # latent_dim: 64
+    hidden_dim: 512
+    # upsampled_dim: 480
+    num_layers: 3
+    # sos_idx / padding_idx are DEAD - both the model and the dataset derive
+    # them from get_token2id(). For the record sos_idx: 0 is wrong: id 0 is
+    # <unk> and <sos> is 2. Do not trust these when debugging.
+    sos_idx: 0
+    attn_method: 'general'
+    # Probability of feeding ground truth INSIDE the masked span during
+    # training; unmasked context is always fed. At the old 0.0 the decoder fed
+    # itself its own argmax at every step and never saw the context at all, in
+    # training or inference. Both keys are kept in sync; teacher_forcing_ratio
+    # is the one that is read.
+    teacher_forcing_ratio: 0.5
+    use_teacher_forcing: 0.5
+    padding_idx: 1
+    inp_dropout: 0.1
+    gru_dropout: 0.1
+  upsampler:
+    # only `stride` and `num_deconv_layers` are read by the MLM decoder
+    # latent_dim: 64
+    max_filter: 512
+    # low_res_dim: 64
+    min_deconv_dim: 32
+    num_deconv_layers: 3
+    kernel_size: 2
+    stride: 2
+    padding: 0
+    dropout: 0.2
+    act_type: 'relu'
+  predictor:           # unused by the MLM path
+    pred_hidden_dim: 256
+    pred_dropout: 0.2
+    contrastive_model_path: 'models/contrastive_model.pt'
+    cross_attention_model_path: 'models/cross_attention_model.pt'

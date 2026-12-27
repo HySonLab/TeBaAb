@@ -2,10 +2,10 @@ seed: 0
 device: 'cuda'
 
 data:
-  ab_embedding_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_antibody.pkl'
-  ag_embedding_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/test_antigen.pkl'
-  ab_description_embedding_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/test_description.pkl'
-  test_csv: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/new_test.csv'
+  ab_embedding_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/test_antibody.pkl'
+  ag_embedding_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/test_antigen.pkl'
+  ab_description_embedding_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/test_description.pkl'
+  test_csv: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/new_test.csv'
   batch_size: 32
   train_size: 0.9
   val_size: 0.1

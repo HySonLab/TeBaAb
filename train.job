@@ -1,0 +1,36 @@
+#!/bin/bash
+#
+#SBATCH --job-name=optimize_antibody_redesign
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=64G
+#SBATCH --partition=amperenodes-medium
+#SBATCH --ntasks-per-socket=1
+#SBATCH --gres=gpu:2
+#SBATCH --time=12:00:00
+#SBATCH --array=0-2
+#SBATCH --output=./sbatch_log/mlm_train_%A_%a.out
+#SBATCH --error=./sbatch_log/mlm_train_%A_%a.err
+
+echo "Hello World from Array Task ID: $SLURM_ARRAY_TASK_ID"
+
+nvidia-smi
+
+module load Anaconda3
+conda activate tebaab
+
+cd scripts
+
+# Define your configurations in a bash array
+configs=("training_both" "training_swiss" "training_pdb")
+# configs=("training_both" "training_pdb")
+
+# Get the specific config for this array task
+current_config=${configs[$SLURM_ARRAY_TASK_ID]}
+
+echo "Running training with config: $current_config"
+
+# Run the python script with the selected config
+python train_mlm.py --config-path "../configs" --config-name "$current_config"

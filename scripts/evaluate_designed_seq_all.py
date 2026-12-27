@@ -75,7 +75,7 @@ def evaluate_chains(experiment_name, input_file, gt_col, designed_col, output_fi
 
 if __name__ == "__main__":
     # Define all experiments in a list of dictionaries for easy management
-    base_dir = '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/scripts/inter_outputs/'
+    base_dir = '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/scripts/inter_outputs/'
     
     configs = [
         # 1. Baseline

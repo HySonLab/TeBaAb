@@ -2,11 +2,11 @@ seed: 0
 device: 'cuda'
 
 data:
-  ab_embedding_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_antibody.pkl'
-  ag_embedding_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_antigen.pkl'
-  ab_description_embedding_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_description.pkl'
-  abset_path: '/home/huyhoang/Work/HysonLab/Repo/TeBaAb/datasets/abdes/full_desc_w_chain_desc/train_with_summaries.csv'
-  batch_size: 32
+  ab_embedding_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_antibody.pkl'
+  ag_embedding_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_antigen.pkl'
+  ab_description_embedding_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/emb/train_description.pkl'
+  abset_path: '/home/hoang2003ngolike@gmail.com/TeBaAb_revise/TeBaAb_recon/TeBaAb/datasets/abdes/full_desc_w_chain_desc/train_with_summaries.csv'
+  batch_size: 16
   train_size: 0.9
   val_size: 0.1
   seed: 42
@@ -14,6 +14,8 @@ data:
 
 
 trainer:
+  accumulate_grad_batches: 2
+  precision: "bf16-mixed"
   gpus: 1
   max_epochs: 100
   model_output_dir: 'models'
@@ -22,20 +24,22 @@ trainer:
   save_every_n_epochs: 5
   strategy: 'auto'
   num_nodes: 1
+  early_stopping_patience: 20
+  early_stopping_min_delta: 0.0
 
 optimizer:
-  lr: 0.001
+  lr: 5e-4
 
 model:
   # lr: 0.001
   embed_dimen: 480
-  latent_dimen: 64
+  latent_dimen: 128
   ab_dimen: 1024
   ag_dimen: 960
   des_dimen: 768
   max_ab_seq_len: 256
   reduction: 'mean'
-  use_pcgrad: 0
+  use_pcgrad: 1
   use_concat_condition: 1
   nll_weight: 1
   mse_weight: 1
@@ -55,12 +59,12 @@ model:
     # latent_dim: 64
     hidden_dim: 512
     # upsampled_dim: 480
-    num_layers: 1
+    num_layers: 3
     sos_idx: 0
     attn_method: 'general'
     use_teacher_forcing: 0.0
     padding_idx: 1
-    inp_dropout: 0.45
+    inp_dropout: 0.1
     gru_dropout: 0.1
   upsampler:
     # latent_dim: 64
