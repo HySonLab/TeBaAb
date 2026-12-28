@@ -1,9 +1,56 @@
 import math
+from typing import Dict, List, Optional
+
 from omegaconf import DictConfig
 import torch
 import torch.nn as nn
 
 from src.utils.constants import VOCAB, get_token2id
+
+
+#: Conditioning modalities the decoder can consume, in the fixed order in which
+#: they are concatenated onto the latent.
+#:
+#: This order is part of the checkpoint. Reordering it silently permutes the
+#: columns of `input_projection.weight`, so every previously trained model keeps
+#: loading without error and starts reading the antigen embedding where the
+#: description used to be. Append to the end; never reorder.
+DECODER_CONDITION_ORDER = ("ag", "des")
+
+#: 'ab' is accepted in `latent_condition` but never reaches the decoder: it is
+#: IgBert's embedding of the complete antibody, so feeding it to the decoder
+#: hands over the chain being designed.
+LATENT_ONLY_CONDITIONS = ("ab",)
+
+VALID_CONDITIONS = DECODER_CONDITION_ORDER + LATENT_ONLY_CONDITIONS
+
+
+def resolve_conditions(cfg: DictConfig) -> List[str]:
+    """
+    The conditioning modalities this run uses, as a validated list.
+
+    Driven by `cfg.model.latent_condition` (default `['ag', 'des']`), with
+    `cfg.model.use_des_condition: false` as an override that drops 'des'. One
+    function so the decoder and the latent encoder cannot disagree about what
+    the run is conditioned on -- they previously did, and the disagreement was
+    invisible because the decoder dropped its description argument on the floor.
+    """
+    requested = list(cfg.model.get("latent_condition", ["ag", "des"]))
+    unknown = [k for k in requested if k not in VALID_CONDITIONS]
+    if unknown:
+        raise ValueError(
+            f"cfg.model.latent_condition contains {unknown}; "
+            f"valid entries are {sorted(VALID_CONDITIONS)}"
+        )
+    if not requested:
+        raise ValueError(
+            "cfg.model.latent_condition is empty: the model would have nothing to "
+            "condition on. Use ['ag'] for an antigen-only ablation."
+        )
+    # An explicit `use_des_condition: false` is the no-text ablation switch.
+    if not cfg.model.get("use_des_condition", True):
+        requested = [k for k in requested if k != "des"]
+    return requested
 
 
 def sinusoidal_positional_encoding(max_len: int, d_model: int) -> torch.Tensor:
@@ -27,21 +74,75 @@ class TransformerDecoder(nn.Module):
         self.input_dropout = cfg.model.decoder.inp_dropout
         self.nhead = 8
 
-        # Compute sos_idx and padding_idx automatically
+        # Compute sos_idx and padding_idx automatically.
+        # NOTE: cfg.model.decoder.sos_idx / padding_idx are ignored on purpose --
+        # the yaml values are wrong (id 0 is <unk>, <sos> is 2).
         token2id = get_token2id()
         self.sos_idx = token2id["<sos>"]
         self.padding_idx = token2id["<pad>"]
+        self.mask_idx = token2id["<mask>"]
 
         self.max_len = cfg.model.max_ab_seq_len
         self.low_res_dim = math.ceil(self.max_len / cfg.model.upsampler.stride ** cfg.model.upsampler.num_deconv_layers)
         self.max_len = self.low_res_dim * cfg.model.upsampler.stride ** cfg.model.upsampler.num_deconv_layers
-        self.use_teacher_forcing = cfg.model.decoder.use_teacher_forcing
 
-        # Combined dimension for latent and conditions
-        self.combined_dim = self.latent_dim + self.ag_dimen
+        # Probability of substituting ground truth at a hidden position during
+        # training. Read from `teacher_forcing_ratio`, falling back to the older
+        # `use_teacher_forcing` key.
+        self.teacher_forcing_ratio = float(
+            cfg.model.decoder.get(
+                "teacher_forcing_ratio",
+                cfg.model.decoder.get("use_teacher_forcing", 0.0),
+            )
+        )
 
-        # Project combined latent and conditions to sequence hidden states
-        self.input_projection = nn.Linear(self.combined_dim, self.max_len * self.hidden_dim)
+        # ---- conditioning -------------------------------------------------
+        conditions = resolve_conditions(cfg)
+        self.cond_dims: Dict[str, int] = {"ag": self.ag_dimen, "des": self.des_dimen}
+        # Fixed order, so the layout of input_projection.weight is reproducible.
+        self.cond_keys: List[str] = [k for k in DECODER_CONDITION_ORDER if k in conditions]
+        self.combined_dim = self.latent_dim + sum(self.cond_dims[k] for k in self.cond_keys)
+
+        # ---- how conditions reach the decoder -----------------------------
+        # 'memory_tokens' (default): each condition is projected to hidden_dim
+        #   and becomes one cross-attention memory token. The transformer's
+        #   cross-attention takes a memory of any length, so a 1+N token memory
+        #   works unchanged, and the per-token attention weights are directly
+        #   attributable to a modality -- which is the only direct evidence of
+        #   text use that an ablation cannot give you.
+        #
+        # 'flat_projection' (legacy): one Linear from the concatenated
+        #   conditions to max_len * hidden_dim. With latent 128 + ag 960 +
+        #   des 768 = 1856 in and 256*512 = 131072 out that single layer is
+        #   ~243M parameters -- larger than the rest of the model combined, and
+        #   it grows every time a modality is added. Kept to re-run the
+        #   published architecture.
+        self.conditioning = cfg.model.decoder.get("conditioning", "memory_tokens")
+        if self.conditioning not in ("memory_tokens", "flat_projection"):
+            raise ValueError(
+                f"cfg.model.decoder.conditioning must be 'memory_tokens' or "
+                f"'flat_projection', got {self.conditioning!r}"
+            )
+
+        if self.conditioning == "flat_projection":
+            self.input_projection = nn.Linear(self.combined_dim, self.max_len * self.hidden_dim)
+        else:
+            # Memory token order. Index i of the returned memory corresponds to
+            # self.memory_keys[i], so an attention hook can attribute weight to
+            # a modality by name.
+            self.memory_keys: List[str] = ["latent"] + list(self.cond_keys)
+            proj_in = {"latent": self.latent_dim}
+            proj_in.update({k: self.cond_dims[k] for k in self.cond_keys})
+            self.cond_projections = nn.ModuleDict({
+                k: nn.Linear(proj_in[k], self.hidden_dim) for k in self.memory_keys
+            })
+            # Lets the decoder tell the modalities apart; without it the memory
+            # tokens are only distinguished by their content.
+            self.memory_type_embedding = nn.Parameter(
+                torch.zeros(len(self.memory_keys), self.hidden_dim)
+            )
+            nn.init.normal_(self.memory_type_embedding, std=0.02)
+            self.memory_norm = nn.LayerNorm(self.hidden_dim)
 
         # Embedding for target tokens
         self.token_embedding = nn.Embedding(self.num_embeddings, self.hidden_dim)
@@ -62,44 +163,143 @@ class TransformerDecoder(nn.Module):
         # Final output projection
         self.output_projection = nn.Linear(self.hidden_dim, self.num_embeddings)
 
+    def _build_condition(
+            self,
+            latent: torch.Tensor,
+            des_rep: Optional[torch.Tensor],
+            ag_rep: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """
+        Concatenate the latent with every enabled conditioning embedding.
+
+        Raises when an enabled modality is missing or has the wrong width,
+        instead of letting a silent shape mismatch reach `input_projection`.
+        """
+        available = {"ag": ag_rep, "des": des_rep}
+        parts = [latent]
+        for key in self.cond_keys:
+            rep = available[key]
+            if rep is None:
+                raise ValueError(
+                    f"the decoder is configured to condition on {key!r} "
+                    f"(cfg.model.latent_condition) but received None. Check that the "
+                    f"dataloader supplies the {key} embedding and that the training "
+                    f"and inference configs list the same conditions."
+                )
+            if rep.dim() != 2:
+                raise ValueError(
+                    f"{key} embedding must be [batch, dim] after pooling, got "
+                    f"{tuple(rep.shape)}. Extract with "
+                    f"`extract_embedding.py --embedding_type pooler`."
+                )
+            if rep.shape[-1] != self.cond_dims[key]:
+                raise ValueError(
+                    f"{key} embedding has width {rep.shape[-1]} but the config says "
+                    f"{self.cond_dims[key]}. Fix cfg.model."
+                    f"{'ag_dimen' if key == 'ag' else 'des_dimen'}."
+                )
+            if rep.shape[0] != latent.shape[0]:
+                raise ValueError(
+                    f"{key} embedding has batch {rep.shape[0]} but latent has "
+                    f"{latent.shape[0]}."
+                )
+            parts.append(rep.to(latent.dtype))
+        return torch.cat(parts, dim=-1)
+
+    def _build_memory(
+            self,
+            latent: torch.Tensor,
+            des_rep: Optional[torch.Tensor],
+            ag_rep: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """
+        One cross-attention memory token per conditioning modality.
+
+        Returns [batch, 1 + len(cond_keys), hidden_dim], ordered as
+        `self.memory_keys`. Validation is shared with `_build_condition` by
+        calling it first and then slicing the validated concatenation, so the
+        two paths cannot drift apart in what they accept.
+        """
+        combined = self._build_condition(latent, des_rep, ag_rep)
+        tokens = []
+        offset = 0
+        widths = {"latent": self.latent_dim}
+        widths.update({k: self.cond_dims[k] for k in self.cond_keys})
+        for key in self.memory_keys:
+            width = widths[key]
+            chunk = combined[:, offset:offset + width]
+            offset += width
+            tokens.append(self.cond_projections[key](chunk))
+        memory = torch.stack(tokens, dim=1)                      # [B, T, H]
+        memory = memory + self.memory_type_embedding.unsqueeze(0).to(memory.dtype)
+        return self.memory_norm(memory)
+
     def forward(
             self,
             latent: torch.Tensor,
-            des_rep: torch.Tensor,
-            ag_rep: torch.Tensor,
+            des_rep: torch.Tensor = None,
+            ag_rep: torch.Tensor = None,
             target_ids: torch.LongTensor = None,
-            teacher_forcing_ratio: float = 1.0,
+            teacher_forcing_ratio: float = None,
+            context_ids: torch.LongTensor = None,
+            mask_positions: torch.Tensor = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Runs decoding with concatenated latent, description, and antigen representations.
-        If `target_ids` is provided, uses teacher forcing based on ratio. Otherwise, uses greedy decoding.
+        Decode conditioned on the latent plus every enabled conditioning vector.
 
         Args:
             latent: [batch, latent_dim]
-            des_rep: [batch, des_dimen]
-            ag_rep: [batch, ag_dimen]
-            target_ids: [batch, seq_len]
-            teacher_forcing_ratio: Probability to use ground-truth token
+            des_rep: [batch, des_dimen] -- required when 'des' is in latent_condition
+            ag_rep: [batch, ag_dimen] -- required when 'ag' is in latent_condition
+            target_ids: [batch, seq_len] ground truth, used only for teacher forcing
+            teacher_forcing_ratio: overrides the config value. Defaults to the
+                config value while training and to 0.0 in eval -- teacher forcing
+                at inference would feed the model answers it will not have.
+            context_ids: [batch, seq_len] the MASKED sequence. When given, every
+                position that is not hidden is fed from here, because those
+                residues are known input rather than something to predict.
+            mask_positions: [batch, seq_len] optional explicit hidden-position
+                flags; unioned with `context_ids == <mask>`.
 
         Returns:
             logits: [batch, gen_len, num_embeddings]
             generated: [batch, gen_len]
         """
-        teacher_forcing_ratio = self.use_teacher_forcing
+        if teacher_forcing_ratio is None:
+            teacher_forcing_ratio = self.teacher_forcing_ratio if self.training else 0.0
+
         batch = latent.size(0)
         device = latent.device
 
-        # Concatenate latent and condition representations
-        combined_input = torch.cat([latent, ag_rep], dim=-1)  # [batch, combined_dim]
+        if self.conditioning == "flat_projection":
+            combined_input = self._build_condition(latent, des_rep, ag_rep)
+            hidden = self.input_projection(combined_input)  # [batch, max_len * hidden_dim]
+            memory = hidden.view(batch, self.max_len, self.hidden_dim)
+        else:
+            memory = self._build_memory(latent, des_rep, ag_rep)  # [batch, 1+N, hidden_dim]
 
-        # Project to sequence hidden states
-        hidden = self.input_projection(combined_input)  # [batch, max_len * hidden_dim]
-        memory = hidden.view(batch, self.max_len, self.hidden_dim)  # [batch, max_len, hidden_dim]
+        # Which positions the model has to produce itself.
+        hidden_mask = None
+        if context_ids is not None:
+            if target_ids is not None and target_ids.shape != context_ids.shape:
+                raise ValueError(
+                    f"target_ids {tuple(target_ids.shape)} and context_ids "
+                    f"{tuple(context_ids.shape)} must have the same shape; they index "
+                    f"the same positions."
+                )
+            hidden_mask = context_ids == self.mask_idx
+            if mask_positions is not None:
+                hidden_mask = hidden_mask | mask_positions.bool()
 
         # Generation loop
         generated = torch.full((batch, 1), self.sos_idx, dtype=torch.long, device=device)
         logits_all = []
-        max_steps = target_ids.size(1) if target_ids is not None else self.max_len
+        if target_ids is not None:
+            max_steps = target_ids.size(1)
+        elif context_ids is not None:
+            max_steps = context_ids.size(1)
+        else:
+            max_steps = self.max_len
 
         for t in range(max_steps):
             # Embed inputs + positional encoding
@@ -117,11 +317,23 @@ class TransformerDecoder(nn.Module):
             step_logits = logits[:, -1, :]  # [batch, num_embeddings]
             logits_all.append(step_logits.unsqueeze(1))  # [batch, 1, num_embeddings]
 
-            # Decide next input
-            if target_ids is not None and torch.rand(1).item() < teacher_forcing_ratio:
+            predicted = step_logits.argmax(-1)
+
+            # Decide what to feed as the input for position t.
+            if hidden_mask is not None:
+                is_hidden = hidden_mask[:, t]
+                # Unmasked residues are given, not guessed: always feed them.
+                next_token = torch.where(is_hidden, predicted, context_ids[:, t])
+                # Inside the hidden span, optionally substitute ground truth.
+                if target_ids is not None and teacher_forcing_ratio > 0.0:
+                    draw = torch.rand(batch, device=device) < teacher_forcing_ratio
+                    next_token = torch.where(is_hidden & draw, target_ids[:, t], next_token)
+            elif target_ids is not None and torch.rand(1).item() < teacher_forcing_ratio:
+                # Legacy path, kept for the original CVAE: whole-step teacher forcing.
                 next_token = target_ids[:, t]
             else:
-                next_token = step_logits.argmax(-1)
+                next_token = predicted
+
             generated = torch.cat([generated, next_token.unsqueeze(1)], dim=1)
 
         # Concatenate logits: [batch, gen_len, num_embeddings]

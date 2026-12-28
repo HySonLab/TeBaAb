@@ -1,0 +1,3 @@
+# Keep the reproduction shell scripts LF so they run on the Linux GPU server.
+*.sh text eol=lf
+*.job text eol=lf

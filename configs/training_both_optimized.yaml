@@ -76,6 +76,29 @@ model:
   latent_condition: [ag, des]
   use_des_condition: true
 
+  # ---- posterior ------------------------------------------------------------
+  # 'sequence' makes this an actual CVAE: q(z|x,c) reads the true target
+  # sequence through a small transformer encoder, and the KL is taken against a
+  # learned conditional prior p(z|c) instead of N(0,I). Inference samples
+  # z ~ p(z|c), which needs nothing the model will not have.
+  #
+  # 'condition_only' is the published behaviour: q(z|c) never sees the target,
+  # so the latent re-encodes conditions the decoder already receives raw and
+  # carries no information about which antibody this is. The objective is then
+  # not an ELBO and expected_kl only sets a noise level. Use it to reproduce the
+  # NeurIPS-2025 architecture, not for new results.
+  posterior: sequence
+  posterior_hidden_dim: 256
+  posterior_num_layers: 2
+  posterior_nhead: 4
+  posterior_dropout: 0.1
+
+  # Reparameterisation noise. 'gaussian' is the only correct setting; the
+  # published code sampled eps ~ U[0,1), which is never negative and has mean
+  # 0.5, so the sample was biased to mu + 0.5*sigma and the logged KL described
+  # a distribution that was not being sampled. 'uniform' reproduces it.
+  latent_eps: gaussian
+
   reduction: 'mean'
   use_pcgrad: 0
   use_concat_condition: 1   # superseded by latent_condition; kept for the old CVAE
@@ -94,6 +117,15 @@ model:
     hidden_dim: 960
   decoder:
     name: 'Transformer'
+    # How the latent and conditions reach the decoder.
+    # 'memory_tokens': one cross-attention memory token per modality, each a
+    #   Linear(dim -> hidden_dim). ~1M parameters total, and the attention
+    #   weight on each token is directly attributable to a modality.
+    # 'flat_projection': the published scheme, a single
+    #   Linear(combined_dim -> max_len*hidden_dim) = ~243M parameters, larger
+    #   than the rest of the model put together and growing with every
+    #   modality added.
+    conditioning: memory_tokens
     # latent_dim: 64
     hidden_dim: 512
     # upsampled_dim: 480

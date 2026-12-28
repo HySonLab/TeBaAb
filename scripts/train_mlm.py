@@ -115,6 +115,16 @@ class MaskedDataModule(LightningDataModule):
             cfg.model.get('latent_condition', ['ag', 'des'])
         )
 
+        # Text-conditioning ablations. 'real' is a normal run; 'zero' serves a
+        # zero vector; 'shuffle' serves another item's description. Comparing
+        # 'real' against 'shuffle' is what separates using the text from using
+        # the fact that text is present.
+        self.description_mode = cfg.data.get('description_mode', 'real')
+        self.description_seed = cfg.data.get('description_seed', cfg.seed)
+        # Only read when mask_strategy == 'cdrh3'.
+        self.cdr_scheme = cfg.data.get('cdr_scheme', 'chothia')
+        self.allow_motif_cdr = cfg.data.get('allow_motif_cdr', False)
+
         self.dataset = None
         self.train_dataset = None
         self.val_dataset = None
@@ -135,6 +145,10 @@ class MaskedDataModule(LightningDataModule):
             require_ab_embedding=self.require_ab_embedding,
             des_dimen=self.cfg.model.des_dimen,
             strict_lengths=True,
+            description_mode=self.description_mode,
+            description_seed=self.description_seed,
+            cdr_scheme=self.cdr_scheme,
+            allow_motif_cdr=self.allow_motif_cdr,
         )
         self.collate_fn = partial(collate_batch, pad_idx=self.dataset.pad_idx)
 
@@ -203,10 +217,13 @@ def train_mlm(cfg: DictConfig) -> None:
     # previously implicit defaults that did not match the inference task.
     logger.info(
         "run config: mask_strategy=%s max_ab_seq_len=%s latent_condition=%s "
+        "use_des_condition=%s description_mode=%s "
         "teacher_forcing_ratio=%s precision=%s accumulate_grad_batches=%s",
         cfg.model.get('mask_strategy'),
         cfg.model.max_ab_seq_len,
         list(cfg.model.get('latent_condition', ['ag', 'des'])),
+        cfg.model.get('use_des_condition', True),
+        cfg.data.get('description_mode', 'real'),
         cfg.model.decoder.get('teacher_forcing_ratio',
                               cfg.model.decoder.get('use_teacher_forcing')),
         cfg.trainer.get('precision', '32-true'),

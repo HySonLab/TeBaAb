@@ -119,7 +119,12 @@ class CVAE(LightningModule):
         )
 
         # Initialize latent encoder
-        self.latent_encoder = LatentEncoder(self.latent_dim, combined_dim)
+        # eps_dist: 'gaussian' is correct; 'uniform' reproduces the published
+        # checkpoints, which sampled eps ~ U[0,1) instead of N(0,I).
+        self.latent_encoder = LatentEncoder(
+            self.latent_dim, combined_dim,
+            eps_dist=cfg.model.get("latent_eps", "gaussian"),
+        )
         logger.info(f"Latent encoder initialized with combined_dim={combined_dim}")
 
     def encode_precomputed_emb(
