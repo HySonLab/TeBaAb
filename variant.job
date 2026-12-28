@@ -40,7 +40,7 @@ mkdir -p sbatch_log
 nvidia-smi
 module load Anaconda3
 
-# Activating conda from a batch script needs three things that an interactive
+# Activating conda from a batch script needs five things that an interactive
 # shell gives you for free:
 #   1. conda.sh sourced -- `conda activate` is a shell function, absent until
 #      then. Without it the call returns 0 without doing anything, `set -e` does
@@ -51,11 +51,23 @@ module load Anaconda3
 #      still reports success, leaving base on PATH.
 #   3. The env named by PREFIX, not by name, so resolution does not depend on
 #      envs_dirs being configured the way the login shell has it.
+#   4. The inherited CONDA_* dropped first. sbatch --export=ALL carries
+#      CONDA_PREFIX/CONDA_SHLVL from the submitting login shell, so conda sees
+#      the env as already active and `conda activate` becomes a no-op -- while
+#      `module load Anaconda3` has meanwhile prepended the module's bin to PATH
+#      and shadowed the env's python. conda then reports tebaab active and
+#      `python` is base. Deactivating first makes the activation real.
+#   5. PATH forced afterwards anyway, so a module loaded later cannot shadow it.
 CONDA_ENV="${CONDA_ENV:-$HOME/.conda/envs/tebaab}"
 set +eu
 source "$(conda info --base)/etc/profile.d/conda.sh"
+_peel=0
+while [ "${CONDA_SHLVL:-0}" -gt 0 ] && [ "$_peel" -lt 10 ]; do
+  conda deactivate; _peel=$((_peel + 1))
+done
 conda activate "$CONDA_ENV"
 set -eu
+export PATH="$CONDA_ENV/bin:$PATH"
 
 PY_BIN="$(command -v python)"
 if [ "$PY_BIN" != "$CONDA_ENV/bin/python" ]; then
