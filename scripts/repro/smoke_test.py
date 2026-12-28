@@ -193,6 +193,40 @@ def main():
     n_all = sum(1 for _ in model.parameters())
     check("most parameters got gradient", n_grad > 0.5 * n_all, f"{n_grad}/{n_all}")
 
+    # ---- 2b. parallel == sequential ---------------------------------------
+    # The training forward runs one causally-masked pass instead of re-running
+    # the decoder once per position. At teacher_forcing_ratio 1.0 the two are
+    # the same computation, so they must agree to numerical noise. If they do
+    # not, the input is misaligned by a position and every logit is predicting
+    # the wrong residue.
+    print("\n[parallel vs sequential decoding]")
+    dec = model.seqDecoder
+    saved = dec.train_decoding
+    z = torch.randn(batch["target_seq_ids"].size(0), cfg.model.latent_dimen,
+                    generator=torch.Generator().manual_seed(7))
+    args_ = dict(target_ids=batch["target_seq_ids"],
+                 context_ids=batch["masked_seq_ids"],
+                 mask_positions=batch["mask_positions"],
+                 teacher_forcing_ratio=1.0)
+    model.train()
+    with torch.no_grad():
+        dec.train_decoding = "parallel"
+        lp, _ = dec(z, batch["des_embedding"], batch["ag_embedding"], **args_)
+        dec.train_decoding = "sequential"
+        ls, _ = dec(z, batch["des_embedding"], batch["ag_embedding"], **args_)
+    dec.train_decoding = saved
+    check("shapes agree", lp.shape == ls.shape, f"{tuple(lp.shape)} vs {tuple(ls.shape)}")
+    if lp.shape == ls.shape:
+        gap = (lp - ls).abs().max().item()
+        check("logits agree at teacher_forcing_ratio=1.0", gap < 1e-3,
+              f"max|diff| = {gap:.2e}")
+        agree = (lp.argmax(-1) == ls.argmax(-1)).float().mean().item()
+        check("argmax agrees", agree > 0.999, f"{100 * agree:.2f}% of positions")
+    L = batch["target_seq_ids"].size(1)
+    note(f"training uses train_decoding={saved!r}; at L={L} 'sequential' keeps "
+         f"L(L+1)/2 = {L * (L + 1) // 2} token-positions in the autograd graph "
+         f"instead of {L} ({(L + 1) / 2:.0f}x), and OOMs 80 GB at batch 32")
+
     # ---- 3. inference leaks nothing ---------------------------------------
     print("\n[inference]")
     model.eval()

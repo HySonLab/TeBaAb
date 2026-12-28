@@ -118,6 +118,21 @@ class TransformerDecoder(nn.Module):
         #   it grows every time a modality is added. Kept to re-run the
         #   published architecture.
         self.conditioning = cfg.model.decoder.get("conditioning", "memory_tokens")
+        # How the decoder consumes the target during TRAINING.
+        #   'parallel'   - one pass over the whole sequence with a causal mask.
+        #   'sequential' - the published loop: re-run the decoder once per
+        #                  position, 256 times, keeping every step's activations
+        #                  alive for backward. That holds 1+2+...+L = L(L+1)/2 =
+        #                  32,896 token-positions per sample at L=256 instead of
+        #                  256, i.e. 128x the activation memory, and OOMs an
+        #                  80 GB A100 at batch 32. Inference still uses the loop
+        #                  either way; this only affects the training forward.
+        self.train_decoding = cfg.model.decoder.get("train_decoding", "parallel")
+        if self.train_decoding not in ("parallel", "sequential"):
+            raise ValueError(
+                f"decoder.train_decoding must be 'parallel' or 'sequential', "
+                f"got {self.train_decoding!r}."
+            )
         if self.conditioning not in ("memory_tokens", "flat_projection"):
             raise ValueError(
                 f"cfg.model.decoder.conditioning must be 'memory_tokens' or "
@@ -291,6 +306,20 @@ class TransformerDecoder(nn.Module):
             if mask_positions is not None:
                 hidden_mask = hidden_mask | mask_positions.bool()
 
+        # ---- parallel teacher-forced training pass ---------------------------
+        # Only when every input token is known in advance, which needs both the
+        # ground truth and the masked context. Inference has neither, so it
+        # falls through to the loop below.
+        if (
+            self.train_decoding == "parallel"
+            and self.training
+            and target_ids is not None
+            and context_ids is not None
+        ):
+            return self._forward_parallel(
+                memory, target_ids, context_ids, hidden_mask, teacher_forcing_ratio
+            )
+
         # Generation loop
         generated = torch.full((batch, 1), self.sos_idx, dtype=torch.long, device=device)
         logits_all = []
@@ -339,3 +368,49 @@ class TransformerDecoder(nn.Module):
         # Concatenate logits: [batch, gen_len, num_embeddings]
         logits_all = torch.cat(logits_all, dim=1)
         return logits_all, generated
+
+    def _forward_parallel(
+            self,
+            memory: torch.Tensor,
+            target_ids: torch.LongTensor,
+            context_ids: torch.LongTensor,
+            hidden_mask: torch.Tensor,
+            teacher_forcing_ratio: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        One decoder pass for the whole sequence, causally masked.
+
+        Equivalent to the step loop when every fed token is known up front, which
+        is the case during training: positions outside the hidden span come from
+        `context_ids` (real residues, known input), positions inside it come from
+        `target_ids`.
+
+        The one thing this cannot reproduce is scheduled sampling: feeding the
+        model its own argmax is what makes the loop sequential. Instead, a hidden
+        position that loses its teacher-forcing draw is fed <mask> rather than a
+        prediction -- the token the model actually sees there at inference time.
+        So teacher_forcing_ratio still controls how often the previous residue is
+        revealed, and at 1.0 the two paths are exactly identical.
+        """
+        batch, seq_len = target_ids.shape
+        device = target_ids.device
+
+        # What gets fed at each position.
+        fed = torch.where(hidden_mask, target_ids, context_ids)
+        if teacher_forcing_ratio < 1.0:
+            draw = torch.rand(batch, seq_len, device=device) >= teacher_forcing_ratio
+            fed = torch.where(hidden_mask & draw, torch.full_like(fed, self.mask_idx), fed)
+
+        # Position t is predicted from <sos> and fed[0:t], matching the loop,
+        # where step t decoded a prefix of length t+1 and took its last column.
+        inp = torch.cat(
+            [torch.full((batch, 1), self.sos_idx, dtype=torch.long, device=device),
+             fed[:, :-1]],
+            dim=1,
+        )
+
+        tgt = self.token_embedding(inp) + self.positional_encoding[:, :seq_len, :].to(device)
+        tgt_mask = nn.Transformer.generate_square_subsequent_mask(seq_len).to(device)
+        dec = self.transformer_decoder(tgt=tgt, memory=memory, tgt_mask=tgt_mask)
+        logits = self.output_projection(dec)                 # [batch, seq_len, vocab]
+        return logits, logits.argmax(-1)

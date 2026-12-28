@@ -12,10 +12,12 @@
 #
 #SBATCH --job-name=tebaab_variant
 #SBATCH --nodes=1
-#SBATCH --ntasks=1
+# one task PER GPU: under SLURM, Lightning takes its world size from
+# SLURM_NTASKS and ignores devices=, so --ntasks=1 left GPU 1 idle.
+#SBATCH --ntasks=2
 #SBATCH --ntasks-per-node=2
 #SBATCH --ntasks-per-socket=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=150G
 #SBATCH --partition=amperenodes
 #SBATCH --gres=gpu:2

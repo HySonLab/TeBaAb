@@ -140,6 +140,12 @@ model:
     #   than the rest of the model put together and growing with every
     #   modality added.
     conditioning: memory_tokens
+    # Training-time decoding. 'parallel' runs one causally-masked pass over the
+    # whole sequence. 'sequential' is the published loop, which re-runs the whole
+    # decoder once per position and keeps all 256 steps in the autograd graph:
+    # 128x the activation memory, and it OOMs an 80 GB A100 at batch_size 32.
+    # Inference uses the loop regardless.
+    train_decoding: parallel
     # latent_dim: 64
     hidden_dim: 512
     # upsampled_dim: 480
