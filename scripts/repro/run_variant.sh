@@ -141,21 +141,41 @@ for o in "${OV[@]}"; do ARGS+=("$o"); done
 # after the job has been scheduled - so check here, before any of that.
 case "$VARIANT" in
   cdrh3*)
-    python - <<'PY' || exit 2
+    if ! python - <<'PY'
 import sys
 sys.path.insert(0, ".")
 from src.utils.cdr import available_methods
 m = available_methods()
 print("CDR methods:", m)
-if not (m["abnumber"] or m["anarci"]):
-    sys.exit(
-        "mask_strategy=cdrh3 needs ANARCI to assign CDR windows:\n"
-        "    conda install -c bioconda anarci abnumber\n"
-        "The regex fallback produces windows that are NOT the comparison "
-        "baselines' windows, so recovery over them is not comparable. Pass "
-        "data.allow_motif_cdr=true only for a smoke test."
-    )
+sys.exit(0 if (m["abnumber"] or m["anarci"]) else 1)
 PY
+    then
+      if [ -n "${ALLOW_MOTIF:-}" ]; then
+        set_ov data.allow_motif_cdr true
+        echo
+        echo "ALLOW_MOTIF is set: training on REGEX CDR windows." >&2
+        echo "  Those are internally consistent, so comparisons BETWEEN this run" >&2
+        echo "  and another regex run are valid. They are not the comparison" >&2
+        echo "  baselines' windows, so an absolute CDR-H3 recovery figure from" >&2
+        echo "  this run is not comparable with theirs." >&2
+        echo
+      else
+        cat >&2 <<'MSG'
+
+mask_strategy=cdrh3 needs ANARCI to assign CDR windows:
+    conda install -c bioconda -c conda-forge abnumber
+
+The regex fallback annotates ~99% of chains with a sane length distribution, and
+is internally consistent, so the real/zero/shuffle comparisons would still hold.
+It is not the window the comparison baselines use, so an absolute CDR-H3
+recovery figure measured on it is not comparable with theirs.
+
+To proceed on regex windows anyway:
+    ALLOW_MOTIF=1 ./scripts/repro/run_variant.sh VARIANT DATASET SEED
+MSG
+        exit 2
+      fi
+    fi
     ;;
 esac
 
