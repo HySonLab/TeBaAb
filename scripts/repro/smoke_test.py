@@ -208,13 +208,34 @@ def main():
                  context_ids=batch["masked_seq_ids"],
                  mask_positions=batch["mask_positions"],
                  teacher_forcing_ratio=1.0)
+    # The parallel branch is gated on self.training, but train mode also leaves
+    # dropout live -- two passes would draw two different masks and disagree for
+    # reasons that have nothing to do with the alignment this is testing. So:
+    # train mode on, dropout off. nn.MultiheadAttention keeps its rate as a
+    # plain float rather than a module, so both have to be zeroed.
+    dropouts = [m for m in model.modules() if isinstance(m, torch.nn.Dropout)]
+    attns = [m for m in model.modules()
+             if isinstance(m, torch.nn.MultiheadAttention) and m.dropout]
+    saved_p = [m.p for m in dropouts] + [m.dropout for m in attns]
+    for m in dropouts:
+        m.p = 0.0
+    for m in attns:
+        m.dropout = 0.0
     model.train()
-    with torch.no_grad():
-        dec.train_decoding = "parallel"
-        lp, _ = dec(z, batch["des_embedding"], batch["ag_embedding"], **args_)
-        dec.train_decoding = "sequential"
-        ls, _ = dec(z, batch["des_embedding"], batch["ag_embedding"], **args_)
-    dec.train_decoding = saved
+    try:
+        with torch.no_grad():
+            dec.train_decoding = "parallel"
+            lp, _ = dec(z, batch["des_embedding"], batch["ag_embedding"], **args_)
+            dec.train_decoding = "sequential"
+            ls, _ = dec(z, batch["des_embedding"], batch["ag_embedding"], **args_)
+    finally:
+        dec.train_decoding = saved
+        for m, v in zip(dropouts, saved_p[:len(dropouts)]):
+            m.p = v
+        for m, v in zip(attns, saved_p[len(dropouts):]):
+            m.dropout = v
+    check("dropout was disabled for this comparison", len(dropouts) + len(attns) > 0,
+          f"{len(dropouts)} Dropout + {len(attns)} MultiheadAttention")
     check("shapes agree", lp.shape == ls.shape, f"{tuple(lp.shape)} vs {tuple(ls.shape)}")
     if lp.shape == ls.shape:
         gap = (lp - ls).abs().max().item()
