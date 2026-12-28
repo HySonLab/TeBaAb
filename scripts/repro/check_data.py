@@ -26,8 +26,12 @@ from pathlib import Path
 
 csv.field_size_limit(10 ** 7)
 
-SUBDIR = {"pdb": "pdb_desc", "both": "with_chain_desc",
-          "swiss": "full_desc_w_chain_desc"}
+#: Matches the folder each config's embedding paths point at, which is NOT what
+#: the names suggest: training_both_optimized.yaml reads full_desc_w_chain_desc
+#: and training_swiss_optimized.yaml reads with_chain_desc. Check with:
+#:   grep ag_embedding_path configs/training_<ds>_optimized.yaml
+SUBDIR = {"pdb": "pdb_desc", "both": "full_desc_w_chain_desc",
+          "swiss": "with_chain_desc"}
 
 
 def load(p):
@@ -52,6 +56,31 @@ def report(name, rows, des, ag, ab, des_dim_hint=768):
     if hit_b is not None:
         print(f"    antibody embedding    {hit_b:>6}/{n}  ({100.0 * hit_b / n:5.1f}%)"
               f"   <- only used if latent_condition includes 'ab'")
+
+    # Coverage is not content. SciBERT embeds an empty string happily, so a
+    # folder can report 100% description coverage while most of the text is
+    # blank - with_chain_desc is 74% empty. Those items all receive the SAME
+    # constant embedding, which is a no-text ablation wearing a disguise.
+    if "description" in rows[0]:
+        texts = [(r.get("description") or "").strip() for r in rows]
+        blank = sum(1 for t in texts if not t)
+        mean_len = sum(len(t) for t in texts) / max(len(texts), 1)
+        print(f"    description TEXT      {n - blank:>6}/{n}  "
+              f"({100.0 * (n - blank) / n:5.1f}% non-empty, mean {mean_len:.0f} chars)")
+        if blank:
+            pct = 100.0 * blank / n
+            print(f"    WARNING: {blank} items ({pct:.1f}%) have an EMPTY description"
+                  f" string.")
+            print(f"    They still have an embedding - of the empty string - so coverage")
+            print(f"    above reads 100%. All of them share one constant vector, so this")
+            print(f"    much of the run is a no-text ablation in disguise.")
+            if pct > 50:
+                print(f"    At {pct:.0f}% this dataset cannot support a text-conditioning")
+                print(f"    claim. Use a CSV whose description column is populated.")
+    elif any("desc" in c for c in rows[0]):
+        print(f"    NOTE: no 'description' column; has "
+              f"{[c for c in rows[0] if 'desc' in c]}. inference_mlm.py requires a")
+        print(f"    column literally named 'description' and will refuse this file.")
 
     bad = n - hit_d
     if bad:

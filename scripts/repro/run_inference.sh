@@ -35,14 +35,45 @@ fi
 
 DATA_ROOT="${DATA_ROOT:-$REPO/datasets/abdes}"
 D="$DATA_ROOT/$SUBDIR"
-# new_test.csv first, deliberately. pdb_desc also ships a 20-row test.csv,
-# which is a sample: picking it would silently evaluate on 20 items and report
-# a mean with a confidence interval wide enough to cover anything.
+# The test CSV is chosen per folder, to match the file the description
+# embeddings were extracted from (see `cmds`). Order matters twice over:
+#
+#  * pdb_desc also ships a 20-row test.csv, which is a sample. Picking it
+#    would evaluate on 20 items and report a mean whose interval covers
+#    anything.
+#  * full_desc_w_chain_desc ships BOTH full_desc_new_test.csv (populated
+#    descriptions, mean 645 chars) and a new_test.csv copied from
+#    with_chain_desc whose description column is 73% EMPTY. Both report 100%
+#    embedding coverage, because SciBERT embeds the empty string too, so the
+#    wrong one fails silently.
 TEST_CSV="${TEST_CSV:-}"
 if [ -z "$TEST_CSV" ]; then
-  for c in "$D/new_test.csv" "$D/full_desc_new_test.csv" "$D/test.csv"; do
-    [ -f "$c" ] && { TEST_CSV="$c"; break; }
+  case "$SUBDIR" in
+    full_desc_w_chain_desc) order="full_desc_new_test.csv new_test.csv" ;;
+    *)                      order="new_test.csv test.csv" ;;
+  esac
+  for c in $order; do
+    [ -f "$D/$c" ] && { TEST_CSV="$D/$c"; break; }
   done
+fi
+
+# Report how much of the description column is actually populated. A dataset
+# that is mostly blank cannot support a text-conditioning claim, and nothing
+# downstream will tell you.
+if [ -n "$TEST_CSV" ]; then
+  python - "$TEST_CSV" <<'PY' || true
+import csv, sys
+csv.field_size_limit(10**7)
+rows = list(csv.DictReader(open(sys.argv[1], encoding="utf-8", newline="")))
+if rows and "description" in rows[0]:
+    t = [(r.get("description") or "").strip() for r in rows]
+    blank = sum(1 for x in t if not x)
+    print(f"test descriptions: {len(t)-blank}/{len(t)} non-empty "
+          f"(mean {sum(map(len,t))/max(len(t),1):.0f} chars)")
+    if blank > len(t) // 2:
+        print(f"  WARNING: {100*blank/len(t):.0f}% are EMPTY. They share one constant"
+              f" embedding;\n  this evaluation is largely text-free.")
+PY
 fi
 [ -n "$TEST_CSV" ] || { echo "no test CSV under $D" >&2; exit 2; }
 # Record count, not `wc -l`: description fields contain embedded newlines.

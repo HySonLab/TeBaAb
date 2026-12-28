@@ -71,6 +71,39 @@ if [ -z "$TRAIN_CSV" ]; then
 fi
 [ -n "$TRAIN_CSV" ] || { echo "no train CSV under $D" >&2; exit 2; }
 
+# How much of the description column is actually populated. Embedding coverage
+# does not answer this: SciBERT embeds the empty string too, so a dataset can
+# report 100% coverage while most of its text is blank and every blank item
+# shares one constant vector. with_chain_desc is 26% non-empty.
+python - "$TRAIN_CSV" "$VARIANT" <<'PY' || exit 2
+import csv, os, sys
+csv.field_size_limit(10**7)
+path, variant = sys.argv[1], sys.argv[2]
+rows = list(csv.DictReader(open(path, encoding="utf-8", newline="")))
+if not rows or "description" not in rows[0]:
+    print(f"NOTE: {path} has no 'description' column")
+    sys.exit(0)
+texts = [(r.get("description") or "").strip() for r in rows]
+blank = sum(1 for t in texts if not t)
+pct = 100.0 * (len(texts) - blank) / len(texts)
+print(f"descriptions: {len(texts) - blank}/{len(texts)} non-empty ({pct:.0f}%), "
+      f"mean {sum(map(len, texts)) / len(texts):.0f} chars")
+
+# A variant that deliberately removes text does not care how blank the column is.
+needs_text = variant not in ("no-text", "cdrh3-no-text", "paper")
+if pct >= 50 or not needs_text or os.environ.get("ALLOW_BLANK_TEXT"):
+    sys.exit(0)
+sys.exit(
+    f"\n{100 - pct:.0f}% of descriptions in\n  {path}\nare EMPTY. Every blank item "
+    f"receives the SAME embedding - SciBERT's encoding of the empty string - so "
+    f"this run is largely a no-text ablation while every coverage check reports "
+    f"100%.\n\n"
+    f"Populated alternatives: pdb (pdb_desc/new_train.csv) and both "
+    f"(full_desc_w_chain_desc/full_desc_new_train.csv) are 100% non-empty.\n"
+    f"To proceed deliberately: ALLOW_BLANK_TEXT=1 ./scripts/repro/run_variant.sh ..."
+)
+PY
+
 GPUS="${GPUS:-$(python -c 'import torch;print(max(torch.cuda.device_count(),1))')}"
 STRATEGY=ddp; [ "$GPUS" -le 1 ] && STRATEGY=auto
 OUT="${OUT:-$REPO/runs}/${VARIANT}_${DATASET}_seed${SEED}"
