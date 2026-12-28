@@ -24,8 +24,17 @@ conda env create -f environment.yml && conda activate tebaab
 conda install -c bioconda anarci abnumber
 
 ./scripts/repro/preflight.sh                       # packages, GPUs, data, checkpoints
+python scripts/repro/check_data.py pdb             # do the embeddings cover the CSV?
 python scripts/repro/check_cdr.py datasets/abdes/pdb_desc/new_test.csv
 ```
+
+`check_data.py` catches the failure that wastes a whole run. `cmds` shows the
+pdb_desc embeddings were extracted from `new_train.csv`, while the configs set
+`data.abset_path` to `train.csv` — a different file with ~1000 more rows. An
+item missing an antigen embedding is dropped, but an item missing a
+**description** embedding is served a zero vector, so a run can be a partial
+no-text ablation with nothing failing. The script prints coverage per CSV and
+names the one with the best coverage.
 
 `check_cdr.py` needs no GPU. It reports which assignment method is available,
 how many chains it annotates, the H3 length distribution, and — when ANARCI is
@@ -258,6 +267,7 @@ appears to mean.
 |---|---|
 | [src/utils/cdr.py](../src/utils/cdr.py) | CDR windows from sequence; abnumber → anarci → regex, each recorded |
 | [src/data/masked_dataset.py](../src/data/masked_dataset.py) | `mask_strategy: cdrh3`, `description_mode` |
+| [scripts/repro/check_data.py](../scripts/repro/check_data.py) | do the embedding pickles cover the CSV the config names? |
 | [scripts/repro/check_cdr.py](../scripts/repro/check_cdr.py) | validate CDR assignment before using a GPU |
 | [scripts/repro/run_matrix.sh](../scripts/repro/run_matrix.sh) | the ablation matrix, end to end |
 | [scripts/repro/run_cdrh3_bench.sh](../scripts/repro/run_cdrh3_bench.sh) | CDR-H3 design + controls + bench records |
