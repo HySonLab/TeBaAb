@@ -1,0 +1,77 @@
+#!/bin/bash
+#
+# Train one or more architecture variants through scripts/repro/run_variant.sh.
+#
+# The array index selects a (variant, seed) pair from the VARIANTS/SEEDS lists
+# below, so one submission covers a whole matrix. Set --array to match the
+# product: 4 variants x 3 seeds = 12 tasks -> --array=0-11.
+#
+#   sbatch variant.job                                   # defaults below
+#   sbatch --array=0-3 --export=ALL,VARIANTS="fixed no-text",SEEDS="0 1" variant.job
+#   sbatch --time=00:30:00 --array=0 --export=ALL,EPOCHS=2 variant.job   # pipeline check
+#
+#SBATCH --job-name=tebaab_variant
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --ntasks-per-node=2
+#SBATCH --ntasks-per-socket=1
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=150G
+#SBATCH --partition=amperenodes
+#SBATCH --gres=gpu:2
+#SBATCH --time=14:00:00
+#SBATCH --array=0-11
+#SBATCH --output=./sbatch_log/variant_%A_%a.out
+#SBATCH --error=./sbatch_log/variant_%A_%a.err
+
+set -euo pipefail
+
+REPO="/home/$USER/TeBaAb_revise/TeBaAb_recon/TeBaAb"
+cd "$REPO"
+mkdir -p sbatch_log
+
+nvidia-smi
+module load Anaconda3
+conda activate tebaab
+
+# ---- the matrix -----------------------------------------------------------
+# fixed vs no-text answers "does text help at all".
+# zero-text vs shuffle-text answers "does the CONTENT help, or only its
+# presence" - the pair that actually decides the claim.
+read -r -a VAR_LIST  <<< "${VARIANTS:-fixed no-text zero-text shuffle-text}"
+read -r -a SEED_LIST <<< "${SEEDS:-0 1 2}"
+DATASET="${DATASET:-pdb}"
+
+N_SEED=${#SEED_LIST[@]}
+IDX=${SLURM_ARRAY_TASK_ID:-0}
+TOTAL=$(( ${#VAR_LIST[@]} * N_SEED ))
+if [ "$IDX" -ge "$TOTAL" ]; then
+  echo "array index $IDX is past the ${TOTAL} (variant, seed) pairs - nothing to do."
+  exit 0
+fi
+VARIANT="${VAR_LIST[$(( IDX / N_SEED ))]}"
+SEED="${SEED_LIST[$(( IDX % N_SEED ))]}"
+
+# ---- data on local NVMe ---------------------------------------------------
+# run_variant.sh builds the data paths from DATA_ROOT, so pointing it at the
+# local copy is all that is needed; the configs' /local/$USER/$SLURM_JOB_ID
+# paths are overridden either way.
+LOCAL_DEST="/local/$USER/$SLURM_JOB_ID"
+mkdir -p "$LOCAL_DEST"
+echo "Copying datasets to local NVMe..."
+cp -r "$REPO/datasets/abdes/"* "$LOCAL_DEST/"
+echo "Data transfer complete."
+cleanup() { echo "Cleaning up $LOCAL_DEST"; rm -rf "$LOCAL_DEST"; }
+trap cleanup EXIT
+
+export DATA_ROOT="$LOCAL_DEST"
+export OUT="$REPO/runs"
+export GPUS=2
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+echo "=============================================="
+echo " task $IDX/$((TOTAL-1)):  variant=$VARIANT  seed=$SEED  dataset=$DATASET"
+echo " data=$DATA_ROOT  out=$OUT"
+echo "=============================================="
+
+./scripts/repro/run_variant.sh "$VARIANT" "$DATASET" "$SEED"
