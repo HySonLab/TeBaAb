@@ -38,9 +38,16 @@ for v in pdb_desc with_chain_desc full_desc_w_chain_desc; do
   for f in emb/train_antigen.pkl emb/train_description.pkl emb/test_antigen.pkl emb/test_description.pkl; do
     [ -s "$d/$f" ] && n=$((n+1))
   done
-  csv=$(ls "$d"/*train*.csv 2>/dev/null | head -1)
+  csv=$(ls "$d"/new_train.csv "$d"/*train*.csv 2>/dev/null | head -1)
   if [ "$n" -eq 4 ] && [ -n "$csv" ]; then
-    ok "$v  ($n/4 embeddings, $(wc -l < "$csv") train rows)"
+    # Record count, not `wc -l`. Description fields contain embedded newlines,
+    # so physical lines overcount badly: pdb_desc/new_train.csv is 9165 lines
+    # and 6915 records.
+    rows=$(python -c "
+import csv,sys; csv.field_size_limit(10**7)
+print(sum(1 for _ in csv.DictReader(open(sys.argv[1], encoding='utf-8', newline=''))))
+" "$csv" 2>/dev/null || echo "?")
+    ok "$v  ($n/4 embeddings, $rows records in $(basename "$csv"))"
   else
     bad "$v  ($n/4 embeddings)"
   fi

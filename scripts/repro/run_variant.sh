@@ -52,10 +52,19 @@ D="$DATA_ROOT/$SUBDIR"
 [ -d "$D" ] || { echo "no such data dir: $D  (set DATA_ROOT)" >&2; exit 2; }
 
 # The three dataset variants do not agree on the train CSV filename.
-TRAIN_CSV=""
-for c in "$D/train.csv" "$D/new_train.csv" "$D/full_desc_new_train.csv"; do
-  [ -f "$c" ] && { TRAIN_CSV="$c"; break; }
-done
+#
+# new_train.csv first, deliberately. pdb_desc also ships train.csv, which the
+# config used to name - but the embeddings were extracted from new_train.csv, so
+# on train.csv 260 rows have no antigen embedding (dropped) and 769 have no
+# description embedding and would be served a ZERO VECTOR. A tenth of the run
+# would be a no-text ablation with nothing failing. Check with:
+#   python scripts/repro/check_data.py <dataset>
+TRAIN_CSV="${TRAIN_CSV:-}"
+if [ -z "$TRAIN_CSV" ]; then
+  for c in "$D/new_train.csv" "$D/full_desc_new_train.csv" "$D/train.csv"; do
+    [ -f "$c" ] && { TRAIN_CSV="$c"; break; }
+  done
+fi
 [ -n "$TRAIN_CSV" ] || { echo "no train CSV under $D" >&2; exit 2; }
 
 GPUS="${GPUS:-$(python -c 'import torch;print(max(torch.cuda.device_count(),1))')}"

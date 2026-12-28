@@ -124,7 +124,7 @@ def main():
 
     print("\nA CI that straddles 0 means the difference is not resolved by this"
           "\ntest set. Run >=3 seeds per variant before reporting any ordering.")
-    print("Reminder: 75-81% of new_test.csv heavy+light pairs also appear in"
+    print("Reminder: 577 of 769 test records (75.0%) have their heavy+light pair in"
           "\nnew_train.csv, so every AAR here is inflated. Identity-cluster the"
           "\nsplit before these numbers go in a paper.")
 

@@ -28,13 +28,17 @@ python scripts/repro/check_data.py pdb             # do the embeddings cover the
 python scripts/repro/check_cdr.py datasets/abdes/pdb_desc/new_test.csv
 ```
 
-`check_data.py` catches the failure that wastes a whole run. `cmds` shows the
-pdb_desc embeddings were extracted from `new_train.csv`, while the configs set
-`data.abset_path` to `train.csv` — a different file with ~1000 more rows. An
-item missing an antigen embedding is dropped, but an item missing a
-**description** embedding is served a zero vector, so a run can be a partial
-no-text ablation with nothing failing. The script prints coverage per CSV and
-names the one with the best coverage.
+`check_data.py` catches the failure that wastes a whole run. The pdb_desc
+embeddings were extracted from `new_train.csv`, while the configs named
+`train.csv`. On `train.csv` that leaves 260 rows with no antigen embedding
+(dropped) and **769 with no description embedding, served a zero vector** — a
+tenth of the run becoming a no-text ablation with nothing failing.
+`run_variant.sh` now prefers `new_train.csv` and `run_inference.sh` prefers
+`new_test.csv`; run `check_data.py` anyway before a long job.
+
+Count records with a CSV parser, not `wc -l`. The description fields hold
+embedded newlines: `new_train.csv` is 9165 physical lines and 6915 records,
+`new_test.csv` is 1074 lines and 769 records.
 
 `check_cdr.py` needs no GPU. It reports which assignment method is available,
 how many chains it annotates, the H3 length distribution, and — when ANARCI is
@@ -247,8 +251,9 @@ recorded in the artefacts rather than left for a reader to notice.
    structural column stays empty. The comparison reports absent as absent; a
    zero there would sort as best and invert the ranking.
 
-3. **The split leaks.** 81.3% of `pdb_desc/new_test.csv` heavy+light pairs also
-   appear in `new_train.csv` (75.0% for `with_chain_desc`). The baselines design
+3. **The split leaks.** 577 of 769 test records (75.0%) have their exact
+   heavy+light pair in `new_train.csv` — identically in all three dataset
+   variants, which share one split and differ only in the text. The baselines design
    for a target they never trained on; TeBaAb has usually seen the answer. **An
    identity-clustered re-split is a prerequisite for any published number, and
    it is not implemented yet.** Until it is, the CDR-H3 table shows that the

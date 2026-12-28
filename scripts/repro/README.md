@@ -4,19 +4,38 @@ Short answer: **the published numbers cannot be regenerated, only re-derived by
 retraining — and retraining will not land on them.** Four independent reasons,
 each sufficient on its own.
 
-## 1. No checkpoints exist
+## 1. No checkpoints are in the repository
 
-`find . -name '*.ckpt'` over the checkout returns nothing; there is no
-`checkpoints/` directory. The `cmds` file points at
+Nothing under version control carries weights, and there is no `checkpoints/`
+directory. The `cmds` file points at paths like
 
 ```
 /home/huyhoang/.../scripts/outputs/2026-06-10/12-51-26/models/checkpoints_mlm/checkpoint-epoch=54-val_loss=1.14.ckpt
 ```
 
-which exists only on the original machine. Every reported figure came from
-weights that were never committed. **If those files still exist on that
-machine, copying them here is by far the cheapest path to a real comparison —
-do that before retraining anything.**
+Every reported figure came from weights that were never committed, so a fresh
+clone cannot reproduce anything.
+
+**They do, however, still exist on the training machine** — 88 of them under
+`scripts/outputs/<date>/<time>/models/checkpoints_mlm/`, including the
+`2026-06-11` and `2026-06-21` runs. `preflight.sh` finds them. They cannot be
+loaded by the current code without the legacy flags, because the three fixes
+below changed the parameter shapes, but with those flags they are worth far
+more than a retrain:
+
+* they supply the `paper` arm of the text-conditioning comparison for free,
+  which is otherwise ~12 h per seed;
+* running `text_counterfactual.py` against one should report
+  `change_rate = 0.000` under every description, since the published decoder
+  never received `des_rep` — turning "text conditioning was inert" from a
+  code-reading argument into a measurement.
+
+Dump a state dict first to learn which architecture each run used; the shapes
+of `latent_encoder.linear_mu.0.weight` and `input_projection.weight` determine
+the override set. Note that their `val_loss` is **not** comparable with a new
+run's: the KL term is now taken against a learned `p(z|c)` rather than
+`N(0, I)`, and those models read the complete antibody through `ab_emb`, which
+makes their loss optimistic for reasons unrelated to architecture.
 
 ## 2. The oracle's inputs are missing
 
@@ -66,13 +85,19 @@ under one protocol. Run ≥3 seeds per variant and report the spread.**
 
 ## Also: the test set overlaps the training set
 
-81.3% of `pdb_desc/new_test.csv` rows (873/1074) have their exact heavy+light
-pair in `new_train.csv`; 75.0% (577/769) for `with_chain_desc`. 588 of 780
-unique `(H, L)` test pairs appear in train. **Every recovery number measured on
+**577 of 769 test records (75.0%)** have their exact heavy+light pair in
+`new_train.csv`, and 471 of 654 unique test `(H, L)` pairs appear in train.
+All three dataset variants share one split — 6915 train / 769 test records,
+identical leakage — and differ only in the description text. **Every recovery number measured on
 this split — published or new — is inflated**, and the inflation is not
 constant across variants, so it can reorder them. An identity-clustered
 re-split is a prerequisite for any number that goes in a paper. It is not in
 these scripts; it is the next piece of work.
+
+Count records with a CSV parser, never `wc -l`: the description fields hold
+embedded newlines, so `pdb_desc/new_train.csv` is 9165 physical lines and 6915
+records, and `new_test.csv` is 1074 lines and 769 records. An earlier version
+of this file quoted 81.3% (873/1074) from a line-based count; that was wrong.
 
 ---
 

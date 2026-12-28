@@ -38,7 +38,11 @@ if [ -z "$TEST_CSV" ]; then
   done
 fi
 [ -n "$TEST_CSV" ] || { echo "no test CSV under $D" >&2; exit 2; }
-N_TEST=$(( $(wc -l < "$TEST_CSV") - 1 ))
+# Record count, not `wc -l`: description fields contain embedded newlines.
+N_TEST=$(python -c "
+import csv,sys; csv.field_size_limit(10**7)
+print(sum(1 for _ in csv.DictReader(open(sys.argv[1], encoding='utf-8', newline=''))))
+" "$TEST_CSV" 2>/dev/null || echo 0)
 if [ "$N_TEST" -lt 100 ]; then
   echo "WARNING: $TEST_CSV has only $N_TEST rows - too few for a reportable" >&2
   echo "         number. Set TEST_CSV= to choose another file." >&2
