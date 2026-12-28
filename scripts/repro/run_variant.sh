@@ -37,10 +37,14 @@ VARIANT="${1:?usage: run_variant.sh <variant> [dataset] [seed]}"
 DATASET="${2:-pdb}"
 SEED="${3:-0}"
 
+# Matches the folder each config's embedding paths point at - which is NOT what
+# the names suggest: training_both_optimized.yaml reads full_desc_w_chain_desc
+# and training_swiss_optimized.yaml reads with_chain_desc. Verify with:
+#   grep ag_embedding_path configs/training_<ds>_optimized.yaml
 case "$DATASET" in
   pdb)   SUBDIR=pdb_desc ;;
-  both)  SUBDIR=with_chain_desc ;;
-  swiss) SUBDIR=full_desc_w_chain_desc ;;
+  both)  SUBDIR=full_desc_w_chain_desc ;;
+  swiss) SUBDIR=with_chain_desc ;;
   *) echo "dataset must be pdb|both|swiss, got '$DATASET'" >&2; exit 2 ;;
 esac
 

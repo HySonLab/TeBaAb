@@ -16,6 +16,29 @@ data:
   seed: 42
   num_workers: 4
 
+  # ---- text-conditioning controls ------------------------------------------
+  # Declared here because Hydra runs in struct mode: an override of a key the
+  # yaml does not contain is rejected ("Key 'x' is not in struct"), even though
+  # the code reads it with .get(). train_mlm.py and the dataset accept all four.
+  #
+  # description_mode: how each item's description embedding is served.
+  #   real    - the item's own description
+  #   zero    - a zero vector: the channel is present but carries nothing
+  #   shuffle - another item's description, by a fixed seeded derangement
+  # 'shuffle' is the control that separates using the text from noticing that
+  # text is there. A model scoring the same on real and shuffled descriptions
+  # is not reading them.
+  description_mode: real
+  description_seed: 0      # permutation seed for 'shuffle'; defaults to `seed`
+
+  # ---- CDR windows, only read when model.mask_strategy == 'cdrh3' -----------
+  cdr_scheme: chothia
+  # The regex fallback for when ANARCI is absent. Its windows are internally
+  # consistent, so real/zero/shuffle comparisons still hold, but they are not
+  # the windows the comparison baselines use, so an absolute CDR-H3 recovery
+  # figure measured on them is not comparable with theirs.
+  allow_motif_cdr: false
+
 trainer:
   gpus: 1
   max_epochs: 100

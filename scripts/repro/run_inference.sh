@@ -14,10 +14,12 @@ RUN_DIR="${1:?usage: run_inference.sh <run_dir> [dataset] [chain]}"
 DATASET="${2:-pdb}"
 CHAIN="${3:-heavy}"
 
+# See run_variant.sh: 'both' is full_desc_w_chain_desc and 'swiss' is
+# with_chain_desc, matching what each config's embedding paths point at.
 case "$DATASET" in
   pdb)   SUBDIR=pdb_desc ;;
-  both)  SUBDIR=with_chain_desc ;;
-  swiss) SUBDIR=full_desc_w_chain_desc ;;
+  both)  SUBDIR=full_desc_w_chain_desc ;;
+  swiss) SUBDIR=with_chain_desc ;;
   *) echo "dataset must be pdb|both|swiss" >&2; exit 2 ;;
 esac
 

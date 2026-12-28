@@ -5,7 +5,12 @@ data:
   ab_embedding_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/emb/train_antibody.pkl'
   ag_embedding_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/emb/train_antigen.pkl'
   ab_description_embedding_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/emb/train_description.pkl'
-  abset_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/train.csv'
+  # new_train.csv, NOT train.csv: the embeddings were extracted from
+  # new_train.csv, so on train.csv 260 rows have no antigen embedding
+  # (dropped) and 769 have no description embedding and would be served a
+  # ZERO VECTOR - a tenth of the run becoming a no-text ablation with
+  # nothing failing. Verify with: python scripts/repro/check_data.py <ds>
+  abset_path: '/local/${oc.env:USER}/${oc.env:SLURM_JOB_ID}/pdb_desc/new_train.csv'
   batch_size: 32
   train_size: 0.9
   val_size: 0.1          # unused: val is whatever train_size leaves over
@@ -18,6 +23,29 @@ data:
   # Check the logged "antigen-grouped split: train=... val=..." line: if this
   # dataset has few distinct antigens the val fraction will not land near 10%.
   split_by: antigen
+
+  # ---- text-conditioning controls ------------------------------------------
+  # Declared here because Hydra runs in struct mode: an override of a key the
+  # yaml does not contain is rejected ("Key 'x' is not in struct"), even though
+  # the code reads it with .get(). train_mlm.py and the dataset accept all four.
+  #
+  # description_mode: how each item's description embedding is served.
+  #   real    - the item's own description
+  #   zero    - a zero vector: the channel is present but carries nothing
+  #   shuffle - another item's description, by a fixed seeded derangement
+  # 'shuffle' is the control that separates using the text from noticing that
+  # text is there. A model scoring the same on real and shuffled descriptions
+  # is not reading them.
+  description_mode: real
+  description_seed: 0      # permutation seed for 'shuffle'; defaults to `seed`
+
+  # ---- CDR windows, only read when model.mask_strategy == 'cdrh3' -----------
+  cdr_scheme: chothia
+  # The regex fallback for when ANARCI is absent. Its windows are internally
+  # consistent, so real/zero/shuffle comparisons still hold, but they are not
+  # the windows the comparison baselines use, so an absolute CDR-H3 recovery
+  # figure measured on them is not comparable with theirs.
+  allow_motif_cdr: false
 
 trainer:
   # Both of these are now passed to Trainer. They were previously set here but
