@@ -12,8 +12,13 @@
 #
 #SBATCH --job-name=tebaab_variant
 #SBATCH --nodes=1
-# one task PER GPU: under SLURM, Lightning takes its world size from
-# SLURM_NTASKS and ignores devices=, so --ntasks=1 left GPU 1 idle.
+# One task PER GPU. Under SLURM, Lightning takes its world size from
+# SLURM_NTASKS and ignores devices=, so --ntasks=1 leaves GPU 1 idle. But it
+# also assumes srun already started those tasks: with --ntasks=2 and a plain
+# (non-srun) launch, rank 0 waits at the NCCL rendezvous for a rank 1 that will
+# never exist, and the job burns its whole wall clock doing nothing. So
+# --ntasks must match GPUS *and* the launch must go through srun -- see the
+# bottom of this file, which keys both off GPUS.
 #SBATCH --ntasks=2
 #SBATCH --ntasks-per-node=2
 #SBATCH --ntasks-per-socket=1
@@ -34,7 +39,28 @@ mkdir -p sbatch_log
 
 nvidia-smi
 module load Anaconda3
+
+# `conda activate` is a shell function that does not exist in a non-interactive
+# batch shell until conda's profile script is sourced. Without this, the call
+# below returns 0 without doing anything, `set -e` does not fire, and the job
+# runs on the module's base python with packages from ~/.local -- a different
+# torch than the one the smoke test passed on. Job 41926858 did exactly that
+# (python3.11 + ~/.local instead of envs/tebaab python3.10).
+source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate tebaab
+
+PY_BIN="$(command -v python)"
+case "$PY_BIN" in
+  *envs/tebaab/bin/python) ;;
+  *) echo "ERROR: expected the tebaab env, got $PY_BIN" >&2; exit 1 ;;
+esac
+python - <<'PROBE' || exit 1
+import sys, torch, pytorch_lightning as pl
+print(f"python:  {sys.version.split()[0]}  ({sys.executable})")
+print(f"torch:   {torch.__version__}  cuda={torch.cuda.is_available()} "
+      f"devices={torch.cuda.device_count()}")
+print(f"lightning: {pl.__version__}")
+PROBE
 
 # ---- the matrix -----------------------------------------------------------
 # fixed vs no-text answers "does text help at all".
@@ -68,7 +94,9 @@ trap cleanup EXIT
 
 export DATA_ROOT="$LOCAL_DEST"
 export OUT="$REPO/runs"
-export GPUS=2
+# Overridable: GPUS=1 runs without distributed at all, which is the right
+# setting for a pipeline check. Keep --ntasks in step with it.
+export GPUS="${GPUS:-2}"
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 echo "=============================================="
@@ -76,4 +104,17 @@ echo " task $IDX/$((TOTAL-1)):  variant=$VARIANT  seed=$SEED  dataset=$DATASET"
 echo " data=$DATA_ROOT  out=$OUT"
 echo "=============================================="
 
-./scripts/repro/run_variant.sh "$VARIANT" "$DATASET" "$SEED"
+# Multi-GPU must go through srun so SLURM starts one task per rank; a single
+# GPU must NOT, because srun would then be pointless overhead and GPUS=1 is the
+# fallback for debugging without distributed in the way.
+if [ "${GPUS}" -gt 1 ]; then
+  if [ "${SLURM_NTASKS:-1}" -ne "${GPUS}" ]; then
+    echo "ERROR: GPUS=$GPUS but SLURM_NTASKS=${SLURM_NTASKS:-1}. Lightning takes" >&2
+    echo "       its world size from SLURM_NTASKS; a mismatch either idles GPUs" >&2
+    echo "       or hangs at the rendezvous. Fix --ntasks/--ntasks-per-node." >&2
+    exit 1
+  fi
+  srun --cpu-bind=none ./scripts/repro/run_variant.sh "$VARIANT" "$DATASET" "$SEED"
+else
+  ./scripts/repro/run_variant.sh "$VARIANT" "$DATASET" "$SEED"
+fi
