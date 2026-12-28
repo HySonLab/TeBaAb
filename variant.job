@@ -40,20 +40,30 @@ mkdir -p sbatch_log
 nvidia-smi
 module load Anaconda3
 
-# `conda activate` is a shell function that does not exist in a non-interactive
-# batch shell until conda's profile script is sourced. Without this, the call
-# below returns 0 without doing anything, `set -e` does not fire, and the job
-# runs on the module's base python with packages from ~/.local -- a different
-# torch than the one the smoke test passed on. Job 41926858 did exactly that
-# (python3.11 + ~/.local instead of envs/tebaab python3.10).
+# Activating conda from a batch script needs three things that an interactive
+# shell gives you for free:
+#   1. conda.sh sourced -- `conda activate` is a shell function, absent until
+#      then. Without it the call returns 0 without doing anything, `set -e` does
+#      not fire, and the job runs on the module's base python with packages from
+#      ~/.local (job 41926858: python3.11 instead of envs/tebaab python3.10).
+#   2. `set -u` OFF -- conda's activation scripts read PS1 and CONDA_SHLVL,
+#      which are unset here. Under `set -u` that aborts activation partway and
+#      still reports success, leaving base on PATH.
+#   3. The env named by PREFIX, not by name, so resolution does not depend on
+#      envs_dirs being configured the way the login shell has it.
+CONDA_ENV="${CONDA_ENV:-$HOME/.conda/envs/tebaab}"
+set +eu
 source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate tebaab
+conda activate "$CONDA_ENV"
+set -eu
 
 PY_BIN="$(command -v python)"
-case "$PY_BIN" in
-  *envs/tebaab/bin/python) ;;
-  *) echo "ERROR: expected the tebaab env, got $PY_BIN" >&2; exit 1 ;;
-esac
+if [ "$PY_BIN" != "$CONDA_ENV/bin/python" ]; then
+  echo "ERROR: expected $CONDA_ENV/bin/python, got $PY_BIN" >&2
+  echo "       environments conda can see:" >&2
+  conda env list >&2 || true
+  exit 1
+fi
 python - <<'PROBE' || exit 1
 import sys, torch, pytorch_lightning as pl
 print(f"python:  {sys.version.split()[0]}  ({sys.executable})")
