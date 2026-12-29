@@ -123,6 +123,14 @@ OV=(
 set_ov () { local k="$1" v="$2" i; for i in "${!OV[@]}"; do
   [[ "${OV[$i]}" == "$k="* ]] && { OV[$i]="$k=$v"; return; }; done; OV+=("$k=$v"); }
 
+# EXTRA is an escape hatch for ad-hoc Hydra overrides, so a one-off diagnostic
+# does not need an edit to this file:
+#   EXTRA="model.decoder.teacher_forcing_ratio=0.0 model.expected_kl=5"
+# Applied AFTER the per-variant cases below, so it wins. Hydra runs in struct
+# mode: a key absent from the yaml is rejected, which is the intended guard
+# against typos here.
+read -r -a EXTRA_OV <<< "${EXTRA:-}"
+
 case "$VARIANT" in
   paper)
     set_ov model.posterior condition_only
@@ -216,6 +224,13 @@ MSG
     ;;
 esac
 
+for _kv in ${EXTRA_OV[@]+"${EXTRA_OV[@]}"}; do
+  case "$_kv" in
+    *=*) set_ov "${_kv%%=*}" "${_kv#*=}" ;;
+    *) echo "ERROR: EXTRA entry '$_kv' is not key=value" >&2; exit 2 ;;
+  esac
+done
+
 {
   echo "variant:   $VARIANT"
   echo "dataset:   $DATASET ($SUBDIR)"
@@ -225,6 +240,7 @@ esac
   echo "commit:    $(git rev-parse HEAD 2>/dev/null)"
   echo "dirty:     $([ -n "$(git status --porcelain)" ] && echo yes || echo no)"
   echo "overrides:"; printf '  %s\n' "${OV[@]}"
+  if [ -n "${EXTRA:-}" ]; then echo "EXTRA:     $EXTRA"; fi
 } | tee "$OUT/run_manifest.txt"
 
 # MaskedLanguageCVAE does not call save_hyperparameters(), so the checkpoint

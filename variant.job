@@ -10,6 +10,14 @@
 #   sbatch --array=0-3 --export=ALL,VARIANTS="fixed no-text",SEEDS="0 1" variant.job
 #   sbatch --time=00:30:00 --array=0 --export=ALL,EPOCHS=2 variant.job   # pipeline check
 #
+# One GPU per task is the default way to run the matrix: a run is ~2h on a
+# single A100, so DDP buys little, and 12 one-GPU tasks schedule better than
+# 6 two-GPU ones. --ntasks MUST equal GPUS (see the launch block at the end).
+#   sbatch --array=0-11 --ntasks=1 --ntasks-per-node=1 --gres=gpu:1 \
+#          --export=ALL,GPUS=1 variant.job                    # pdb matrix
+#   sbatch --array=0-11 --ntasks=1 --ntasks-per-node=1 --gres=gpu:1 \
+#          --export=ALL,GPUS=1,DATASET=both variant.job       # 'both' matrix
+#
 #SBATCH --job-name=tebaab_variant
 #SBATCH --nodes=1
 # One task PER GPU. Under SLURM, Lightning takes its world size from
@@ -26,7 +34,12 @@
 #SBATCH --mem=150G
 #SBATCH --partition=amperenodes
 #SBATCH --gres=gpu:2
-#SBATCH --time=14:00:00
+# The amperenodes partition caps wall clock at 12:00:00, so anything above
+# that is rejected at submission ('Requested time limit is invalid'), not
+# queued. 4h is ~2x headroom: at 23 s/epoch on one A100, the 300-epoch
+# ceiling is under 2h, and early stopping (patience 50) usually ends sooner.
+# Asking for less also backfills better on a partition this busy.
+#SBATCH --time=04:00:00
 #SBATCH --array=0-11
 #SBATCH --output=./sbatch_log/variant_%A_%a.out
 #SBATCH --error=./sbatch_log/variant_%A_%a.err
@@ -115,7 +128,9 @@ cleanup() { echo "Cleaning up $LOCAL_DEST"; rm -rf "$LOCAL_DEST"; }
 trap cleanup EXIT
 
 export DATA_ROOT="$LOCAL_DEST"
-export OUT="$REPO/runs"
+# Overridable, so a diagnostic run does not land on top of a finished matrix
+# (same dir = another lightning_logs/version_N, easy to misread later).
+export OUT="${OUT:-$REPO/runs}"
 # Overridable: GPUS=1 runs without distributed at all, which is the right
 # setting for a pipeline check. Keep --ntasks in step with it.
 export GPUS="${GPUS:-2}"
