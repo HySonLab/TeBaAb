@@ -401,6 +401,20 @@ class TransformerDecoder(nn.Module):
             draw = torch.rand(batch, seq_len, device=device) >= teacher_forcing_ratio
             fed = torch.where(hidden_mask & draw, torch.full_like(fed, self.mask_idx), fed)
 
+        # What teacher forcing ACTUALLY did, so a run can be audited instead of
+        # trusted: the share of hidden positions fed the true previous residue
+        # rather than <mask>. Should track teacher_forcing_ratio. If it reads 0
+        # at a non-zero ratio, hidden_mask is not reaching the span and the
+        # ratio is inert -- which two training runs at 0.0 and 0.5 producing
+        # identical curves would otherwise leave ambiguous.
+        with torch.no_grad():
+            n_hidden = hidden_mask.sum()
+            self.tf_fraction = (
+                ((fed != context_ids) & hidden_mask).sum().float()
+                / n_hidden.clamp(min=1).float()
+            )
+            self.hidden_fraction = n_hidden.float() / hidden_mask.numel()
+
         # Position t is predicted from <sos> and fed[0:t], matching the loop,
         # where step t decoded a prefix of length t+1 and took its last column.
         inp = torch.cat(

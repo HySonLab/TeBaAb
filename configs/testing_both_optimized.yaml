@@ -102,6 +102,10 @@ model:
   # not an ELBO and expected_kl only sets a noise level. Use it to reproduce the
   # NeurIPS-2025 architecture, not for new results.
   posterior: sequence
+
+  # Score validation on z ~ p(z|c) -- what inference does -- rather than on the
+  # posterior, which has read the true target. See cvae_mlm.py.
+  val_on_prior: true
   posterior_hidden_dim: 256
   posterior_num_layers: 2
   posterior_nhead: 4
@@ -119,11 +123,21 @@ model:
   nll_weight: 1
   mse_weight: 1          # unused by the MLM path
   kl_weight: 1
-  beta_min: 0.0
+  # A floor, so the integral term cannot switch the KL term off outright. At
+  # exactly 0 the objective silently stops being an ELBO.
+  beta_min: 0.001
   beta_max: 1.0
   Kp: 0.01
   Ki: 0.0001
-  expected_kl: 20
+  # The KL target the PI controller holds the posterior to. 20 was ABOVE the KL
+  # the model reaches with no penalty at all (~19.6), so the controller
+  # correctly concluded no pressure was needed and parked beta at beta_min=0
+  # from epoch 4 onward: thirteen runs trained with the bottleneck switched off,
+  # the latent became an unregularised code of the target, train recon fell to
+  # 0.50 and val recon rose past ln(20). It must bind, and it must leave q near
+  # p, because inference samples z ~ p(z|c): a 15-nat gap hands the decoder
+  # latents it never saw in training.
+  expected_kl: 5
 
   encoder:             # unused by the MLM path (embeddings are precomputed)
     pretrained_model_name_or_path: 'esmc'

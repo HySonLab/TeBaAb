@@ -103,6 +103,14 @@ class MaskedLanguageCVAE(LightningModule):
         #   injected, and the objective is not an ELBO. Reproduces the
         #   published architecture.
         self.posterior = cfg.model.get("posterior", "sequence")
+
+        # Validation decoded from z ~ p(z|c), the inference path, instead of
+        # from the posterior. With the posterior, validation is scored while the
+        # encoder has READ THE TRUE TARGET -- it measures reconstruction given
+        # the answer, which generation never has. val_loss drives EarlyStopping
+        # and checkpoint selection, so that mismatch is what picked epoch-0/1
+        # checkpoints in every run so far. 'false' restores the old behaviour.
+        self.val_on_prior = bool(cfg.model.get("val_on_prior", True))
         if self.posterior not in ("sequence", "condition_only"):
             raise ValueError(
                 f"cfg.model.posterior must be 'sequence' or 'condition_only', "
@@ -267,6 +275,11 @@ class MaskedLanguageCVAE(LightningModule):
             ab_emb, ag_emb, des_emb, target_seq_ids=target_seq_ids,
         )
 
+        # mu/log_var stay the POSTERIOR's, so the KL term and its metric are
+        # unchanged; only what the decoder is handed changes.
+        if not self.training and self.val_on_prior and prior_mu is not None:
+            z = prior_mu + torch.randn_like(prior_mu) * torch.exp(0.5 * prior_log_var)
+
         # 2. Decode. `context_ids` is the masked sequence, so the decoder feeds
         #    itself the real residues outside the design region and only has to
         #    produce the hidden span; `target_ids` supplies ground truth for the
@@ -340,6 +353,14 @@ class MaskedLanguageCVAE(LightningModule):
         self.log("train_recon_loss", recon_loss, on_epoch=True, sync_dist=True)
         self.log("train_kl_div", kl_div, on_epoch=True, sync_dist=True)
         self.log("kl_weight", self.kl_weight, on_epoch=True, sync_dist=True)
+
+        # Audit of what the decoder was actually fed; see seqDecoder.
+        tf_frac = getattr(self.seqDecoder, "tf_fraction", None)
+        if tf_frac is not None:
+            self.log("tf_fraction", tf_frac, on_epoch=True, sync_dist=True)
+        hid_frac = getattr(self.seqDecoder, "hidden_fraction", None)
+        if hid_frac is not None:
+            self.log("hidden_fraction", hid_frac, on_epoch=True, sync_dist=True)
 
         if not self.use_pcgrad:
             return loss
