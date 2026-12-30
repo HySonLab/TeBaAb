@@ -128,6 +128,10 @@ class TransformerDecoder(nn.Module):
         #                  80 GB A100 at batch 32. Inference still uses the loop
         #                  either way; this only affects the training forward.
         self.train_decoding = cfg.model.decoder.get("train_decoding", "parallel")
+        # Set by validation to score the SAME computation training optimises,
+        # with the decoding path held fixed. Not a config key: it is toggled
+        # per-call, never for a whole run.
+        self.force_parallel = False
         if self.train_decoding not in ("parallel", "sequential"):
             raise ValueError(
                 f"decoder.train_decoding must be 'parallel' or 'sequential', "
@@ -312,7 +316,7 @@ class TransformerDecoder(nn.Module):
         # falls through to the loop below.
         if (
             self.train_decoding == "parallel"
-            and self.training
+            and (self.training or self.force_parallel)
             and target_ids is not None
             and context_ids is not None
         ):

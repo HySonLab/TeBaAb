@@ -257,7 +257,9 @@ class MaskedLanguageCVAE(LightningModule):
 
         return torch.cat(parts, dim=-1) if len(parts) > 1 else parts[0]
 
-    def model_step(self, batch: dict, batch_idx: int) -> Tuple[Tensor, Tensor, Tensor]:
+    def model_step(
+            self, batch: dict, batch_idx: int, force_parallel: bool = False,
+    ) -> Tuple[Tensor, Tensor, Tensor]:
         """Forward pass merging VAE latent extraction and masked decoding."""
         masked_seq_ids = batch['masked_seq_ids']  # Used as input condition for decoder
         target_seq_ids = batch['target_seq_ids']  # Ground truth
@@ -285,14 +287,26 @@ class MaskedLanguageCVAE(LightningModule):
         #    produce the hidden span; `target_ids` supplies ground truth for the
         #    teacher-forcing draws inside that span. Previously masked_seq_ids
         #    was passed as target_ids, which fed <mask> as the previous token.
-        recon_sequence_logits, _ = self.seqDecoder(
-            z,
-            des_emb,
-            ag_emb,
-            target_ids=target_seq_ids,
-            context_ids=masked_seq_ids,
-            mask_positions=mask_positions,
+        # In eval, forward() defaults teacher forcing to 0.0; when validation is
+        # deliberately scoring the training computation it has to use the
+        # training ratio too, or the two still are not the same thing.
+        self.seqDecoder.force_parallel = force_parallel
+        tf_ratio = (
+            self.seqDecoder.teacher_forcing_ratio
+            if force_parallel and not self.training else None
         )
+        try:
+            recon_sequence_logits, _ = self.seqDecoder(
+                z,
+                des_emb,
+                ag_emb,
+                target_ids=target_seq_ids,
+                context_ids=masked_seq_ids,
+                mask_positions=mask_positions,
+                teacher_forcing_ratio=tf_ratio,
+            )
+        finally:
+            self.seqDecoder.force_parallel = False
 
         # 3. Compute masked CVAE loss
         total_loss, recon_loss, kl_div = self.loss_function(
@@ -384,11 +398,25 @@ class MaskedLanguageCVAE(LightningModule):
 
     def validation_step(self, batch: dict, batch_idx: int) -> Tensor:
         """Validation step."""
+        # Two numbers, because they answer different questions and conflating
+        # them is what made overfitting and exposure bias indistinguishable:
+        #   val_recon_loss  - free-running sequential decoding, what inference
+        #                     does. Drives EarlyStopping and checkpointing.
+        #   val_recon_tf    - the parallel teacher-forced pass, i.e. exactly the
+        #                     computation training minimises. Comparable to
+        #                     train_recon_loss, so train vs val on THIS pair is
+        #                     a clean generalisation gap with the decoding path
+        #                     held fixed.
+        # A large train/val_recon_tf gap means genuine overfitting; a small one
+        # with val_recon_loss still high means error compounding in the loop.
         loss, recon_loss, kl_div = self.model_step(batch, batch_idx)
 
         self.log("val_loss", loss, on_epoch=True, sync_dist=True)
         self.log("val_recon_loss", recon_loss, on_epoch=True, sync_dist=True)
         self.log("val_kl_div", kl_div, on_epoch=True, sync_dist=True)
+
+        _, recon_tf, _ = self.model_step(batch, batch_idx, force_parallel=True)
+        self.log("val_recon_tf", recon_tf, on_epoch=True, sync_dist=True)
         
         return loss
 
